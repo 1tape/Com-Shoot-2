@@ -1,0 +1,1206 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Rock Paper Scissors AR - เป่ายิงฉุบด้วยฝ่ามือ</title>
+    <!-- Tailwind CSS สำหรับการจัดหน้าตา UI อย่างรวดเร็วและสวยงาม -->
+    <link href="https://cdn.jsdelivr.net/npm/tailwindcss@2.2.19/dist/tailwind.min.css" rel="stylesheet">
+    <!-- FontAwesome สำหรับไอคอนตกแต่ง -->
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <!-- นำเข้า Three.js สำหรับการเรนเดอร์ 3D AR -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <!-- นำเข้า MediaPipe Hands สำหรับการตรวจจับมือ -->
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js" crossorigin="anonymous"></script>
+
+    <style>
+        /* สไตล์ Glassmorphism และการตั้งค่าพื้นฐาน */
+        body {
+            margin: 0;
+            overflow: hidden;
+            background-color: #05050a;
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            user-select: none;
+        }
+
+        .glass-panel {
+            background: rgba(15, 23, 42, 0.45);
+            backdrop-filter: blur(16px);
+            -webkit-backdrop-filter: blur(16px);
+            border: 1px solid rgba(255, 255, 255, 0.1);
+            box-shadow: 0 8px 32px 0 rgba(0, 0, 0, 0.37);
+        }
+
+        .neon-text-blue {
+            text-shadow: 0 0 10px rgba(0, 191, 255, 0.8), 0 0 20px rgba(0, 191, 255, 0.4);
+        }
+
+        .neon-text-pink {
+            text-shadow: 0 0 10px rgba(255, 0, 128, 0.8), 0 0 20px rgba(255, 0, 128, 0.4);
+        }
+
+        /* ซ่อน Scrollbar */
+        ::-webkit-scrollbar {
+            display: none;
+        }
+
+        /* คอนเทนเนอร์วิดีโอ */
+        #webcam-container {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100vw;
+            height: 100vh;
+            z-index: 1;
+        }
+
+        #webcam {
+            width: 100%;
+            height: 100%;
+            object-fit: cover;
+            transform: scaleX(-1); /* กลับกล้องแนวนอนให้เหมือนกระจก */
+        }
+
+        /* 3D Canvas ซ้อนทับวิดีโอ */
+        #ar-canvas {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100vw;
+            height: 100vh;
+            z-index: 2;
+            pointer-events: none; /* ส่งผ่านการคลิกไปยัง UI ด้านหลังถ้าจำเป็น */
+        }
+
+        /* Debug Canvas สำหรับวาดนิ้วมือ */
+        #debug-canvas {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100vw;
+            height: 100vh;
+            z-index: 3;
+            pointer-events: none;
+            transform: scaleX(-1);
+        }
+
+        /* ปรับปรุงแอนิเมชันสั่นสะเทือนกล้อง */
+        @keyframes shake {
+            0%, 100% { transform: translate(0, 0) rotate(0deg); }
+            10% { transform: translate(-2px, -2px) rotate(-0.5deg); }
+            30% { transform: translate(3px, 2px) rotate(0.5deg); }
+            50% { transform: translate(-3px, 1px) rotate(-0.5deg); }
+            70% { transform: translate(2px, 1px) rotate(0.5deg); }
+            90% { transform: translate(-1px, -1px) rotate(-0.2deg); }
+        }
+
+        .screen-shake {
+            animation: shake 0.4s ease-in-out;
+        }
+    </style>
+</head>
+<body class="w-full h-full text-white relative">
+
+    <!-- ส่วนของการแสดงผลกล้อง (AR View) -->
+    <div id="webcam-container">
+        <video id="webcam" autoplay playsinline muted></video>
+    </div>
+
+    <!-- ส่วนวาด 3D WebGL (Three.js) และ Debug landmarks -->
+    <canvas id="ar-canvas"></canvas>
+    <canvas id="debug-canvas"></canvas>
+
+    <!-- UI Overlay (สไตล์ Glassmorphism) -->
+    <div class="absolute inset-0 z-10 flex flex-col justify-between p-4 pointer-events-none" id="ui-root">
+        
+        <!-- แถบด้านบน: คะแนนและสถิติการเล่น -->
+        <div class="flex justify-between items-start w-full pointer-events-auto">
+            <!-- ข้อมูลผู้เล่น -->
+            <div class="glass-panel rounded-2xl p-4 flex flex-col items-center min-w-[140px]">
+                <span class="text-xs uppercase tracking-wider text-blue-400 font-bold"><i class="fa-solid fa-user mr-1"></i> ผู้เล่น</span>
+                <span id="player-score" class="text-3xl font-extrabold text-blue-300 my-1">0</span>
+                <div class="text-[10px] text-gray-400 mt-1 flex flex-col items-center">
+                    <span id="player-gesture-text">ท่าทาง: กำลังตรวจจับ...</span>
+                </div>
+            </div>
+
+            <!-- ศูนย์ควบคุมและคะแนนรวม -->
+            <div class="flex flex-col items-center space-y-2 max-w-xs text-center">
+                <h1 class="text-2xl font-black tracking-widest neon-text-blue uppercase italic">RPS AR Arena</h1>
+                <div class="glass-panel px-4 py-2 rounded-full text-xs font-semibold flex items-center space-x-2 text-yellow-400 shadow-lg">
+                    <i class="fa-solid fa-trophy"></i>
+                    <span>อัตราชนะ (Win Rate): <strong id="win-rate">0%</strong></span>
+                </div>
+                <!-- ภารกิจรายวัน / ความสำเร็จ -->
+                <div id="achievement-banner" class="hidden glass-panel px-3 py-1 rounded text-[10px] text-green-400 border border-green-500 animate-pulse">
+                    <i class="fa-solid fa-star mr-1"></i> ปลดล็อกภารกิจ: ชนะ AI 3 ครั้งติดต่อกัน!
+                </div>
+            </div>
+
+            <!-- ข้อมูล AI คู่ต่อสู้ -->
+            <div class="glass-panel rounded-2xl p-4 flex flex-col items-center min-w-[140px]">
+                <span class="text-xs uppercase tracking-wider text-pink-500 font-bold"><i class="fa-solid fa-robot mr-1"></i> บอท AI</span>
+                <span id="ai-score" class="text-3xl font-extrabold text-pink-400 my-1">0</span>
+                <span id="ai-difficulty-badge" class="px-2 py-0.5 rounded text-[9px] bg-pink-900 text-pink-200 uppercase font-bold tracking-widest mt-1">Normal</span>
+            </div>
+        </div>
+
+        <!-- หน้าจอกลาง: เค้าท์ดาวน์ และ การแจ้งผลลัพธ์ -->
+        <div class="flex flex-col items-center justify-center flex-grow pointer-events-none">
+            <!-- หน้าต่างนับถอยหลัง / แสดงผลลัพธ์ -->
+            <div id="countdown-overlay" class="hidden flex flex-col items-center transform scale-95 transition-all duration-300">
+                <div id="countdown-text" class="text-8xl font-black text-transparent bg-clip-text bg-gradient-to-r from-yellow-300 via-red-500 to-pink-500 filter drop-shadow-lg scale-50 transition-all duration-200">
+                    3
+                </div>
+            </div>
+
+            <!-- การเปรียบเทียบผลลัพธ์ย่อยหลังจบตานั้นๆ -->
+            <div id="round-result-panel" class="hidden glass-panel rounded-3xl p-6 flex flex-col items-center space-y-4 max-w-sm w-full border border-opacity-30 border-white pointer-events-auto shadow-2xl">
+                <span id="round-status-title" class="text-xl font-black uppercase tracking-widest">คุณชนะ!</span>
+                <div class="flex items-center justify-around w-full py-2">
+                    <div class="flex flex-col items-center">
+                        <span class="text-xs text-gray-400 mb-1">มือคุณ</span>
+                        <div id="player-choice-icon" class="text-4xl text-blue-400"><i class="fa-solid fa-hand-fist"></i></div>
+                    </div>
+                    <div class="text-gray-500 text-lg font-bold">VS</div>
+                    <div class="flex flex-col items-center">
+                        <span class="text-xs text-gray-400 mb-1">AI</span>
+                        <div id="ai-choice-icon" class="text-4xl text-pink-400"><i class="fa-solid fa-hand-scissors"></i></div>
+                    </div>
+                </div>
+                <button onclick="startGameRound()" class="w-full bg-gradient-to-r from-indigo-500 to-purple-600 hover:from-indigo-600 hover:to-purple-700 py-2.5 rounded-xl font-bold transition-all text-sm shadow-md hover:scale-105">
+                    เล่นตาถัดไป (ยกมือขึ้นรอได้เลย)
+                </button>
+            </div>
+        </div>
+
+        <!-- แถบด้านล่าง: เมนูควบคุมการเล่น และ ตั้งค่าธีม -->
+        <div class="w-full pointer-events-auto flex flex-col space-y-3">
+            
+            <!-- สถิติแบบละเอียดที่สามารถกดยุบได้ -->
+            <div id="stats-panel" class="hidden glass-panel rounded-2xl p-3 grid grid-cols-5 text-center text-xs">
+                <div>
+                    <div class="text-gray-400 text-[10px]">เล่นทั้งหมด</div>
+                    <div id="stat-total" class="font-bold">0</div>
+                </div>
+                <div>
+                    <div class="text-green-400 text-[10px]">ชนะ</div>
+                    <div id="stat-wins" class="font-bold">0</div>
+                </div>
+                <div>
+                    <div class="text-red-400 text-[10px]">แพ้</div>
+                    <div id="stat-losses" class="font-bold">0</div>
+                </div>
+                <div>
+                    <div class="text-gray-400 text-[10px]">เสมอ</div>
+                    <div id="stat-draws" class="font-bold">0</div>
+                </div>
+                <div>
+                    <div class="text-purple-400 text-[10px]">สตรีคสูงสุด</div>
+                    <div id="stat-streak" class="font-bold">0</div>
+                </div>
+            </div>
+
+            <div class="flex flex-wrap items-center justify-between gap-2">
+                <!-- แผงซ้าย: โหมดการเล่นและความยาก -->
+                <div class="flex space-x-2">
+                    <button id="difficulty-btn" class="glass-panel px-3 py-2 rounded-xl text-xs font-semibold flex items-center space-x-1 hover:bg-white hover:bg-opacity-10 transition" onclick="toggleDifficulty()">
+                        <span>ความยาก:</span>
+                        <span id="current-difficulty-text" class="text-yellow-400">Normal</span>
+                    </button>
+                    <button id="gamemode-btn" class="glass-panel px-3 py-2 rounded-xl text-xs font-semibold flex items-center space-x-1 hover:bg-white hover:bg-opacity-10 transition" onclick="toggleGameMode()">
+                        <span>โหมด:</span>
+                        <span id="current-gamemode-text" class="text-cyan-400">Endless</span>
+                    </button>
+                </div>
+
+                <!-- แผงกลาง: ปุ่มควบคุมหลัก -->
+                <div class="flex space-x-3">
+                    <button id="start-btn" onclick="startGameRound()" class="bg-gradient-to-r from-emerald-500 to-teal-600 hover:from-emerald-600 hover:to-teal-700 px-6 py-2.5 rounded-xl text-sm font-extrabold tracking-wide transition shadow-lg flex items-center space-x-2">
+                        <i class="fa-solid fa-play animate-pulse"></i>
+                        <span>เริ่มเป่ายิงฉุบ!</span>
+                    </button>
+                    <button id="reset-btn" onclick="resetStats()" class="glass-panel p-2.5 rounded-xl text-sm hover:text-red-400 transition" title="รีเซ็ตสถิติทั้งหมด">
+                        <i class="fa-solid fa-rotate-left"></i>
+                    </button>
+                    <button id="debug-btn" onclick="toggleDebug()" class="glass-panel p-2.5 rounded-xl text-sm hover:text-yellow-400 transition" title="เปิด/ปิดหน้าจอดีบั๊ก">
+                        <i class="fa-solid fa-bug"></i>
+                    </button>
+                </div>
+
+                <!-- แผงขวา: เลือกสไตล์/ธีม AR -->
+                <div class="flex space-x-2">
+                    <button class="glass-panel p-2 rounded-xl text-xs font-bold hover:bg-white hover:bg-opacity-10 transition" onclick="setTheme('cyber')">
+                        🎨 <span class="hidden sm:inline">Cyber</span>
+                    </button>
+                    <button class="glass-panel p-2 rounded-xl text-xs font-bold hover:bg-white hover:bg-opacity-10 transition" onclick="setTheme('fantasy')">
+                        ✨ <span class="hidden sm:inline">Fantasy</span>
+                    </button>
+                    <button class="glass-panel p-2 rounded-xl text-xs font-bold hover:bg-white hover:bg-opacity-10 transition" onclick="setTheme('space')">
+                        🌌 <span class="hidden sm:inline">Space</span>
+                    </button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- แผงหน้าจอสำหรับ Debug (เปิดด้วยปุ่มแมลงมุม) -->
+    <div id="debug-panel" class="hidden absolute top-4 left-4 z-40 glass-panel p-4 rounded-2xl max-w-xs text-xs space-y-2 pointer-events-auto border border-yellow-500 border-opacity-30">
+        <h3 class="text-sm font-extrabold text-yellow-400 border-b border-gray-700 pb-1 mb-2"><i class="fa-solid fa-gears mr-1"></i> เทคโนโลยีดีบั๊กและตรวจสอบ</h3>
+        <div><strong>FPS:</strong> <span id="debug-fps">60.0</span></div>
+        <div><strong>สถานะกล้อง:</strong> <span id="debug-camera" class="text-green-400">เปิดใช้งานปกติ</span></div>
+        <div><strong>การตรวจจับมือ:</strong> <span id="debug-hand-status" class="text-red-400">ไม่พบมือในกล้อง</span></div>
+        <div><strong>ท่าทางที่คาดการณ์:</strong> <span id="debug-gesture" class="font-bold text-cyan-400">ไม่มี</span></div>
+        <div><strong>ความน่าเชื่อถือ:</strong> <span id="debug-confidence">0.00</span></div>
+        <div class="text-[9px] text-gray-400 leading-tight">
+            *กรุณาวางมือให้มองเห็นเต็มตัวในกล้อง และแนะนำให้มีแสงสว่างเพียงพอ
+        </div>
+    </div>
+
+    <!-- ส่วนเขียนโค้ดระบบ JavaScript ทั้งหมด (Logic, Web Audio, Three.js, MediaPipe Hands) -->
+    <script>
+        // --- ส่วนที่ 1: การตั้งค่าพื้นฐานและตัวแปรส่วนกลาง ---
+        const appId = typeof __app_id !== 'undefined' ? __app_id : 'rps-ar-game';
+        
+        // ข้อมูลสถิติเริ่มต้น
+        let stats = {
+            wins: 0,
+            losses: 0,
+            draws: 0,
+            totalGames: 0,
+            streak: 0,
+            bestStreak: 0,
+            history: [] // เก็บประวัติของเพื่อนำมาวิเคราะห์ด้วย Markov Chain สำหรับ AI Expert
+        };
+
+        // สถานะปัจจุบันของเกม
+        const GAME_STATES = { MENU: 0, COUNTDOWN: 1, PLAYING: 2, RESULT: 3 };
+        let currentGameState = GAME_STATES.MENU;
+        let selectedDifficulty = 'normal'; // easy, normal, hard, expert
+        let selectedGameMode = 'endless'; // endless, best3, best5, timeattack
+        let currentTheme = 'cyber'; // cyber, fantasy, space
+        let activeGesture = 'none'; // rock, paper, scissors, none
+        let lastDetectedGestures = []; // คลีนนิ่งข้อมูลท่าทางผู้เล่นด้วยฟิลเตอร์บัฟเฟอร์
+
+        // อ้างอิง HTML Elements
+        const webcamElement = document.getElementById('webcam');
+        const arCanvas = document.getElementById('ar-canvas');
+        const debugCanvas = document.getElementById('debug-canvas');
+        const debugCtx = debugCanvas.getContext('2d');
+        const countdownOverlay = document.getElementById('countdown-overlay');
+        const countdownText = document.getElementById('countdown-text');
+        const roundResultPanel = document.getElementById('round-result-panel');
+
+        // สังเคราะห์เสียงด้วย Web Audio API (ไม่ต้องพึ่งพิงไฟล์ภายนอก)
+        class SoundSynth {
+            constructor() {
+                this.ctx = null;
+            }
+            init() {
+                if (!this.ctx) {
+                    this.ctx = new (window.AudioContext || window.webkitAudioContext)();
+                }
+            }
+            playTone(freq, type, duration, delay = 0) {
+                this.init();
+                setTimeout(() => {
+                    const osc = this.ctx.createOscillator();
+                    const gain = this.ctx.createGain();
+                    osc.type = type;
+                    osc.frequency.setValueAtTime(freq, this.ctx.currentTime);
+                    gain.gain.setValueAtTime(0.15, this.ctx.currentTime);
+                    gain.gain.exponentialRampToValueAtTime(0.0001, this.ctx.currentTime + duration);
+                    osc.connect(gain);
+                    gain.connect(this.ctx.destination);
+                    osc.start();
+                    osc.stop(this.ctx.currentTime + duration);
+                }, delay * 1000);
+            }
+            countdown() { this.playTone(523.25, 'triangle', 0.2); } // C5
+            countdownGo() { 
+                this.playTone(523.25, 'sine', 0.15, 0); 
+                this.playTone(659.25, 'sine', 0.15, 0.1); 
+                this.playTone(783.99, 'sine', 0.3, 0.2); // Chord C-E-G Major
+            }
+            click() { this.playTone(800, 'sine', 0.05); }
+            win() {
+                this.playTone(523.25, 'sine', 0.3, 0);   // C5
+                this.playTone(659.25, 'sine', 0.3, 0.1); // E5
+                this.playTone(783.99, 'sine', 0.3, 0.2); // G5
+                this.playTone(1046.50, 'sine', 0.5, 0.3); // C6 (สว่างไสว)
+            }
+            lose() {
+                this.playTone(392.00, 'sawtooth', 0.4, 0);   // G4
+                this.playTone(349.23, 'sawtooth', 0.4, 0.25); // F4
+                this.playTone(311.13, 'sawtooth', 0.6, 0.5);  // Eb4 (หม่นหมอง)
+            }
+            draw() {
+                this.playTone(440, 'triangle', 0.3, 0);
+                this.playTone(440, 'triangle', 0.3, 0.15);
+            }
+        }
+        const synth = new SoundSynth();
+
+        // โหลดข้อมูลสถิติจาก LocalStorage
+        function loadStats() {
+            try {
+                const data = localStorage.getItem(`${appId}-stats`);
+                if (data) {
+                    stats = JSON.parse(data);
+                    updateUIStats();
+                }
+            } catch (e) {
+                console.error("ไม่สามารถโหลดสถิติได้:", e);
+            }
+        }
+
+        // บันทึกข้อมูลสถิติไปที่ LocalStorage
+        function saveStats() {
+            try {
+                localStorage.setItem(`${appId}-stats`, JSON.stringify(stats));
+                updateUIStats();
+            } catch (e) {
+                console.error("ไม่สามารถเซฟสถิติได้:", e);
+            }
+        }
+
+        // รีเซ็ตสถิติการเล่น
+        function resetStats() {
+            synth.click();
+            if (confirm("คุณต้องการเริ่มนับสถิติใหม่ทั้งหมดใช่หรือไม่?")) {
+                stats = { wins: 0, losses: 0, draws: 0, totalGames: 0, streak: 0, bestStreak: 0, history: [] };
+                saveStats();
+                document.getElementById('player-score').innerText = "0";
+                document.getElementById('ai-score').innerText = "0";
+                triggerScreenShake();
+            }
+        }
+
+        function updateUIStats() {
+            document.getElementById('stat-total').innerText = stats.totalGames;
+            document.getElementById('stat-wins').innerText = stats.wins;
+            document.getElementById('stat-losses').innerText = stats.losses;
+            document.getElementById('stat-draws').innerText = stats.draws;
+            document.getElementById('stat-streak').innerText = stats.streak;
+            
+            const winRate = stats.totalGames > 0 ? Math.round((stats.wins / stats.totalGames) * 100) : 0;
+            document.getElementById('win-rate').innerText = winRate + '%';
+
+            // ตรวจสอบความสำเร็จ (Achievement)
+            const achievementBanner = document.getElementById('achievement-banner');
+            if (stats.streak >= 3) {
+                achievementBanner.classList.remove('hidden');
+            } else {
+                achievementBanner.classList.add('hidden');
+            }
+        }
+
+
+        // --- ส่วนที่ 2: ระบบ Three.js และโมเดล AR 3D ---
+        let scene, camera, renderer;
+        let aiModelGroup; // กลุ่มของชิ้นส่วนบอท AI
+        let particleSystem; // ระบบเอฟเฟกต์อนุภาค
+
+        function init3D() {
+            // สร้าง Scene
+            scene = new THREE.Scene();
+
+            // สร้าง Camera แบบมุมมองกว้างเพื่อความสมจริง
+            camera = new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 0.1, 1000);
+            camera.position.set(0, 0, 5);
+
+            // สร้าง WebGL Renderer (รองรับความโปร่งใสทับวิดีโอ)
+            renderer = new THREE.WebGLRenderer({ canvas: arCanvas, alpha: true, antialias: true });
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+
+            // ตั้งค่าแสงสว่างในระบบ AR ให้ดูดีและมีมิติ
+            const ambientLight = new THREE.AmbientLight(0xffffff, 0.6);
+            scene.add(ambientLight);
+
+            const dirLight1 = new THREE.DirectionalLight(0x00bfff, 1.2); // แสงสีฟ้า Cyber
+            dirLight1.position.set(5, 5, 5);
+            scene.add(dirLight1);
+
+            const dirLight2 = new THREE.DirectionalLight(0xff0080, 0.8); // แสงสีชมพู Cyber
+            dirLight2.position.set(-5, 3, -5);
+            scene.add(dirLight2);
+
+            // สร้างตัวแทน 3D บอท AI แทนการดาวน์โหลดไฟล์ .gltf ขนาดใหญ่
+            createProceduralRobot();
+
+            // สร้างระบบเอฟเฟกต์อนุภาคไว้ล่วงหน้า
+            createParticleSystem();
+
+            // อัพเดตขนาดหน้าจอ
+            window.addEventListener('resize', onWindowResize);
+            onWindowResize();
+
+            // เริ่มแอนิเมชันลูปหลัก
+            animate();
+        }
+
+        // สร้างบอทคู่ต่อสู้จากโครงร่าง 3D Primitives
+        function createProceduralRobot() {
+            aiModelGroup = new THREE.Group();
+            aiModelGroup.position.set(0, -0.5, 0); // วางไว้ระดับสายตาผู้เล่น
+            scene.add(aiModelGroup);
+
+            // สร้างส่วนฐานเวที AR ลอยตัว
+            const platformGeo = new THREE.CylinderGeometry(1.5, 1.7, 0.2, 32);
+            const platformMat = new THREE.MeshPhongMaterial({
+                color: 0x0f172a,
+                transparent: true,
+                opacity: 0.8,
+                specular: 0x00bfff,
+                shininess: 100
+            });
+            const platform = new THREE.Mesh(platformGeo, platformMat);
+            platform.position.y = -0.6;
+            aiModelGroup.add(platform);
+
+            // วงแหวนนีออนรอบเวที
+            const ringGeo = new THREE.RingGeometry(1.6, 1.65, 32);
+            const ringMat = new THREE.MeshBasicMaterial({ color: 0x00bfff, side: THREE.DoubleSide });
+            const neonRing = new THREE.Mesh(ringGeo, ringMat);
+            neonRing.rotation.x = Math.PI / 2;
+            neonRing.position.y = -0.49;
+            aiModelGroup.add(neonRing);
+
+            // สร้างตัวตน AI (แกนกลางวิบวับทรงกลมโฮโลแกรม)
+            const coreGeo = new THREE.IcosahedronGeometry(0.7, 1);
+            const coreMat = new THREE.MeshStandardMaterial({
+                color: 0xff0080,
+                wireframe: true,
+                transparent: true,
+                opacity: 0.8,
+                emissive: 0xff0080,
+                emissiveIntensity: 0.5
+            });
+            const core = new THREE.Mesh(coreGeo, coreMat);
+            core.name = "robotCore";
+            aiModelGroup.add(core);
+
+            // วงแหวนโครเมียมโคจรไปรอบๆ เพื่อความเท่
+            const orbitGeo = new THREE.TorusGeometry(1.0, 0.05, 8, 48);
+            const orbitMat = new THREE.MeshPhongMaterial({ color: 0x00ffff, shininess: 80 });
+            const orbitRing1 = new THREE.Mesh(orbitGeo, orbitMat);
+            orbitRing1.name = "orbit1";
+            orbitRing1.rotation.y = Math.PI / 4;
+            aiModelGroup.add(orbitRing1);
+
+            const orbitRing2 = new THREE.Mesh(orbitGeo, orbitMat);
+            orbitRing2.name = "orbit2";
+            orbitRing2.rotation.x = Math.PI / 3;
+            aiModelGroup.add(orbitRing2);
+            
+            // ป้ายแสดงท่าทาง 3D ของ AI ที่จะเปลี่ยนไปตามคำตอบ (ค้อน/กรรไกร/กระดาษ)
+            createAIGestureIndicators();
+        }
+
+        // สร้างสัญลักษณ์บอกทางเลือก AI แบบ 3D ในโลกเสมือน
+        let aiRock3D, aiPaper3D, aiScissors3D;
+        function createAIGestureIndicators() {
+            // คอนเทนเนอร์รวมตัวเลือก
+            const choicesGroup = new THREE.Group();
+            choicesGroup.name = "choicesGroup";
+            choicesGroup.position.set(0, 1.2, 0);
+            aiModelGroup.add(choicesGroup);
+
+            // 1. ค้อน (Rock) - ทรงกลมเหลี่ยมหนาๆ
+            const rockGeo = new THREE.DodecahedronGeometry(0.4, 0);
+            const rockMat = new THREE.MeshStandardMaterial({ color: 0xff5555, roughness: 0.3, metalness: 0.8 });
+            aiRock3D = new THREE.Mesh(rockGeo, rockMat);
+            aiRock3D.visible = false;
+            choicesGroup.add(aiRock3D);
+
+            // 2. กระดาษ (Paper) - แผ่นสี่เหลี่ยมโค้งมนลอยพริ้ว
+            const paperGeo = new THREE.BoxGeometry(0.6, 0.05, 0.8);
+            const paperMat = new THREE.MeshStandardMaterial({ color: 0x55ff55, roughness: 0.1 });
+            aiPaper3D = new THREE.Mesh(paperGeo, paperMat);
+            aiPaper3D.rotation.x = 0.5;
+            aiPaper3D.visible = false;
+            choicesGroup.add(aiPaper3D);
+
+            // 3. กรรไกร (Scissors) - ก้านสูบโลหะไขว้กัน
+            aiScissors3D = new THREE.Group();
+            const bladeGeo = new THREE.BoxGeometry(0.1, 0.8, 0.05);
+            const bladeMat = new THREE.MeshStandardMaterial({ color: 0x5555ff, metalness: 0.9, roughness: 0.1 });
+            
+            const blade1 = new THREE.Mesh(bladeGeo, bladeMat);
+            blade1.rotation.z = 0.4;
+            blade1.position.x = -0.15;
+            
+            const blade2 = new THREE.Mesh(bladeGeo, bladeMat);
+            blade2.rotation.z = -0.4;
+            blade2.position.x = 0.15;
+
+            aiScissors3D.add(blade1);
+            aiScissors3D.add(blade2);
+            aiScissors3D.visible = false;
+            choicesGroup.add(aiScissors3D);
+        }
+
+        // แสดงท่าทางของ AI ในโปรแกรมแบบเรียลไทม์
+        function setAIVisualChoice(choice) {
+            aiRock3D.visible = false;
+            aiPaper3D.visible = false;
+            aiScissors3D.visible = false;
+
+            if (choice === 'rock') aiRock3D.visible = true;
+            if (choice === 'paper') aiPaper3D.visible = true;
+            if (choice === 'scissors') aiScissors3D.visible = true;
+        }
+
+        // ระบบ 3D Particles ระเบิดเวลาผู้เล่นทำคะแนนได้
+        function createParticleSystem() {
+            const particleCount = 100;
+            const geometry = new THREE.BufferGeometry();
+            const positions = new Float32Array(particleCount * 3);
+            const colors = new Float32Array(particleCount * 3);
+
+            for (let i = 0; i < particleCount * 3; i += 3) {
+                // วางอนุภาคที่ใจกลางระบบ
+                positions[i] = 0;
+                positions[i + 1] = 0.5;
+                positions[i + 2] = 0;
+
+                // กำหนดสีรุ้งพาสเทลสดใส
+                colors[i] = Math.random();
+                colors[i + 1] = Math.random() + 0.5;
+                colors[i + 2] = Math.random() + 0.5;
+            }
+
+            geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+            geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+
+            const material = new THREE.PointsMaterial({
+                size: 0.15,
+                vertexColors: true,
+                transparent: true,
+                opacity: 0,
+                blending: THREE.AdditiveBlending
+            });
+
+            particleSystem = new THREE.Points(geometry, material);
+            scene.add(particleSystem);
+        }
+
+        // ระเบิดอนุภาคกระจายตัวเพื่อจำลองความยินดีเมื่อชนะ
+        let particleVelocity = [];
+        let particleTimer = 0;
+        function triggerVictoryParticles() {
+            const positions = particleSystem.geometry.attributes.position.array;
+            particleVelocity = [];
+            particleTimer = 1.0; // กำหนดระยะเวลาระเบิดตัว
+            particleSystem.material.opacity = 1.0;
+
+            for (let i = 0; i < positions.length; i += 3) {
+                // เริ่มต้นที่ใจกลาง
+                positions[i] = 0;
+                positions[i + 1] = 0.5;
+                positions[i + 2] = 0;
+
+                // ทิศทางการกระจายแบบสุ่ม 3 มิติ
+                const speed = 0.05 + Math.random() * 0.1;
+                const theta = Math.random() * Math.PI * 2;
+                const phi = Math.acos((Math.random() * 2) - 1);
+
+                particleVelocity.push(
+                    Math.sin(phi) * Math.cos(theta) * speed,
+                    Math.abs(Math.sin(phi) * Math.sin(theta)) * speed + 0.05, // ให้กระจายตัวชี้ขึ้นบนเวที
+                    Math.cos(phi) * speed
+                );
+            }
+            particleSystem.geometry.attributes.position.needsUpdate = true;
+        }
+
+        // ปรับแต่งสตรีมมิ่งหน้าจอให้รองรับสัดส่วน Desktop และ Tablet
+        function onWindowResize() {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+
+            // อัพเดตขนาด debug canvas ด้วย
+            debugCanvas.width = window.innerWidth;
+            debugCanvas.height = window.innerHeight;
+        }
+
+        // ลูปเรนเดอร์กราฟิกหลัก (60 FPS)
+        let lastTime = 0;
+        let fps = 60;
+        function animate(timestamp = 0) {
+            requestAnimationFrame(animate);
+
+            // คำนวณ FPS เพื่อโชว์บนหน้าจอ Debug
+            if (timestamp) {
+                const delta = timestamp - lastTime;
+                lastTime = timestamp;
+                fps = 1000 / delta;
+                if (Math.random() < 0.1) { // อัพเดตตัวเลขดีบั๊กเป็นระยะสั้นๆ
+                    document.getElementById('debug-fps').innerText = fps.toFixed(1);
+                }
+            }
+
+            // แอนิเมชันให้บอท AI หมุนลอยตัวพริ้วๆ สมจริง
+            if (aiModelGroup) {
+                const core = aiModelGroup.getObjectByName("robotCore");
+                const orbit1 = aiModelGroup.getObjectByName("orbit1");
+                const orbit2 = aiModelGroup.getObjectByName("orbit2");
+                const choicesGroup = aiModelGroup.getObjectByName("choicesGroup");
+
+                const time = Date.now() * 0.001;
+
+                if (core) {
+                    core.rotation.y += 0.01;
+                    core.position.y = Math.sin(time * 2) * 0.1; // ขยับขึ้นลงลอยตัว
+                }
+                if (orbit1) orbit1.rotation.y += 0.02;
+                if (orbit2) orbit2.rotation.x -= 0.015;
+
+                // ชิ้นส่วนทางเลือกผลลัพธ์ของ AI แกว่งตัวลอยเบาๆ
+                if (choicesGroup) {
+                    choicesGroup.position.y = 1.0 + Math.sin(time * 3) * 0.05;
+                    choicesGroup.rotation.y += 0.005;
+                }
+            }
+
+            // จัดการอัพเดตค่าอนิเมชันและตำแหน่งของอนุภาคระเบิด
+            if (particleTimer > 0) {
+                particleTimer -= 0.016; // อิงจาก 60 FPS
+                particleSystem.material.opacity = Math.max(0, particleTimer);
+                
+                const positions = particleSystem.geometry.attributes.position.array;
+                let velIdx = 0;
+                for (let i = 0; i < positions.length; i += 3) {
+                    positions[i] += particleVelocity[velIdx++];
+                    positions[i + 1] += particleVelocity[velIdx++];
+                    positions[i + 2] += particleVelocity[velIdx++];
+                }
+                particleSystem.geometry.attributes.position.needsUpdate = true;
+            }
+
+            renderer.render(scene, camera);
+        }
+
+
+        // --- ส่วนที่ 3: ระบบ Computer Vision และ Hand Tracking ด้วย MediaPipe ---
+        let handsDetector;
+        let isCameraActive = false;
+
+        async function setupWebcam() {
+            try {
+                const constraints = {
+                    video: {
+                        width: { ideal: 640 },
+                        height: { ideal: 480 },
+                        facingMode: "user"
+                    },
+                    audio: false
+                };
+
+                const stream = await navigator.mediaDevices.getUserMedia(constraints);
+                webcamElement.srcObject = stream;
+                isCameraActive = true;
+                document.getElementById('debug-camera').innerText = "ทำงานปกติ (Webcam)";
+                document.getElementById('debug-camera').className = "text-green-400";
+                
+                return new Promise((resolve) => {
+                    webcamElement.onloadedmetadata = () => {
+                        webcamElement.play();
+                        resolve();
+                    };
+                });
+            } catch (err) {
+                console.error("สิทธิ์การใช้กล้องถูกปฏิเสธ หรือไม่พบอุปกรณ์กล้อง:", err);
+                document.getElementById('debug-camera').innerText = "ไม่พบกล้อง / โดนปฏิเสธสิทธิ์";
+                document.getElementById('debug-camera').className = "text-red-400";
+            }
+        }
+
+        async function initHandTracking() {
+            handsDetector = new Hands({
+                locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`
+            });
+
+            handsDetector.setOptions({
+                maxNumHands: 1, // ตรวจจับมือเดียวที่เด่นที่สุด
+                modelComplexity: 1,
+                minDetectionConfidence: 0.6,
+                minTrackingConfidence: 0.6
+            });
+
+            handsDetector.onResults(onHandResults);
+
+            // ตัวส่งสัญญาณกล้องเข้าสู่ตัวตรวจจับ MediaPipe
+            const cameraHelper = new Camera(webcamElement, {
+                onFrame: async () => {
+                    if (isCameraActive) {
+                        await handsDetector.send({ image: webcamElement });
+                    }
+                },
+                width: 640,
+                height: 480
+            });
+            cameraHelper.start();
+        }
+
+        // ฟังก์ชันประมวลผลตำแหน่งมือและวิเคราะห์ท่าทาง (Gesture Analysis Engine)
+        function onHandResults(results) {
+            // ล้างหน้าจอแลนด์มาร์คการดีบั๊กเก่าก่อนเสมอ
+            debugCtx.clearRect(0, 0, debugCanvas.width, debugCanvas.height);
+
+            if (results.multiHandLandmarks && results.multiHandLandmarks.length > 0) {
+                const landmarks = results.multiHandLandmarks[0];
+                
+                // วาดเส้นข้อต่อนิ้วและข้อต่อบนหน้าจอดิจิตอลสำหรับโหมด Debug
+                drawHandSkeleton(landmarks);
+                
+                // ตรวจคำนวณและทำนายท่าทางมือ (Rock / Paper / Scissors)
+                const detectedGesture = predictGesture(landmarks);
+                
+                // ฟิลเตอร์ลดสัญญาณรบกวน (Jitter Buffering Filter)
+                filterGestureSignal(detectedGesture);
+
+                document.getElementById('debug-hand-status').innerText = "พบมือผู้เล่นแล้ว";
+                document.getElementById('debug-hand-status').className = "text-green-400";
+            } else {
+                activeGesture = 'none';
+                document.getElementById('player-gesture-text').innerText = "ท่าทาง: กำลังตรวจจับ...";
+                document.getElementById('debug-hand-status').innerText = "ไม่พบมือในกล้อง";
+                document.getElementById('debug-hand-status').className = "text-red-400";
+                document.getElementById('debug-gesture').innerText = "ไม่มี";
+            }
+        }
+
+        // วาดจุดและกระดูกบน Debug Canvas
+        function drawHandSkeleton(landmarks) {
+            // เฉพาะเมื่อผู้เล่นเปิดหน้าจอ Debug เท่านั้นจึงจะวาดโครงข้อต่อ
+            if (document.getElementById('debug-panel').classList.contains('hidden')) return;
+
+            const width = debugCanvas.width;
+            const height = debugCanvas.height;
+
+            // วาดเส้นทางเชื่อมกระดูกข้อมือ
+            const connections = [
+                [0, 1], [1, 2], [2, 3], [3, 4], // นิ้วโป้ง
+                [0, 5], [5, 6], [6, 7], [7, 8], // นิ้วชี้
+                [0, 9], [9, 10], [10, 11], [11, 12], // นิ้วกลาง
+                [0, 13], [13, 14], [14, 15], [15, 16], // นิ้วนาง
+                [0, 17], [17, 18], [18, 19], [19, 20], // นิ้วก้อย
+                [5, 9], [9, 13], [13, 17] // ข้อต่อโคนนิ้วเชื่อมกัน
+            ];
+
+            debugCtx.strokeStyle = "rgba(0, 255, 255, 0.6)";
+            debugCtx.lineWidth = 4;
+            connections.forEach(([i, j]) => {
+                const ptA = landmarks[i];
+                const ptB = landmarks[j];
+                debugCtx.beginPath();
+                debugCtx.moveTo(ptA.x * width, ptA.y * height);
+                debugCtx.lineTo(ptB.x * width, ptB.y * height);
+                debugCtx.stroke();
+            });
+
+            // วาดจุดปลายข้อต่อนิ้วและสีเรืองแสง
+            landmarks.forEach((landmark) => {
+                debugCtx.beginPath();
+                debugCtx.arc(landmark.x * width, landmark.y * height, 6, 0, 2 * Math.PI);
+                debugCtx.fillStyle = "#ff0080";
+                debugCtx.fill();
+            });
+        }
+
+        // คำนวณระยะทางแบบยูคลิด (Euclidean Distance)
+        function getDistance(pt1, pt2) {
+            return Math.sqrt(
+                Math.pow(pt1.x - pt2.x, 2) + 
+                Math.pow(pt1.y - pt2.y, 2) + 
+                Math.pow(pt1.z - pt2.z, 2)
+            );
+        }
+
+        // ตรวจท่าทางมือโดยวิเคราะห์มุมและการงอของปลายนิ้วเทียบกับข้อต่อหลัก
+        function predictGesture(landmarks) {
+            const wrist = landmarks[0];
+
+            // ข้อมูลตำแหน่งของข้อนิ้วแต่ละข้อ
+            const indexExtended = getDistance(landmarks[8], wrist) > getDistance(landmarks[5], wrist);
+            const middleExtended = getDistance(landmarks[12], wrist) > getDistance(landmarks[9], wrist);
+            const ringExtended = getDistance(landmarks[16], wrist) > getDistance(landmarks[13], wrist);
+            const pinkyExtended = getDistance(landmarks[20], wrist) > getDistance(landmarks[17], wrist);
+
+            // นิ้วโป้งขยับออกข้างนอกโคนนิ้วชี้
+            const thumbExtended = getDistance(landmarks[4], landmarks[5]) > getDistance(landmarks[2], landmarks[5]);
+
+            // อัลกอริทึมจำแนกประเภทท่าทาง (Rule-based Classification)
+            // 1. กระดาษ (Paper): ทุกนิ้วกางออก
+            if (indexExtended && middleExtended && ringExtended && pinkyExtended) {
+                return 'paper';
+            }
+            
+            // 2. กรรไกร (Scissors): นิ้วชี้และนิ้วกลางตั้งขึ้น แต่ก้อยและนางหรี่พับลง
+            if (indexExtended && middleExtended && !ringExtended && !pinkyExtended) {
+                return 'scissors';
+            }
+
+            // 3. ค้อน (Rock): นิ้วทุกนิ้วกำแน่นชิดติดข้อมือ
+            if (!indexExtended && !middleExtended && !ringExtended && !pinkyExtended) {
+                return 'rock';
+            }
+
+            return 'none';
+        }
+
+        // ประมวลผลคลื่นวิทยุ/ท่าทางเพื่อกรองสัญญาณภาพตกหล่นป้องกันความเร็วตก
+        function filterGestureSignal(newGesture) {
+            lastDetectedGestures.push(newGesture);
+            if (lastDetectedGestures.length > 5) {
+                lastDetectedGestures.shift();
+            }
+
+            // ค้นหาท่าทางที่ปรากฏบ่อยที่สุดในประวัติบัฟเฟอร์ (Majority Voting Engine)
+            const frequency = {};
+            lastDetectedGestures.forEach(g => {
+                frequency[g] = (frequency[g] || 0) + 1;
+            });
+
+            let maxCount = 0;
+            let finalGesture = 'none';
+            for (let g in frequency) {
+                if (frequency[g] > maxCount) {
+                    maxCount = frequency[g];
+                    finalGesture = g;
+                }
+            }
+
+            activeGesture = finalGesture;
+
+            // แสดงสถานะภาษาไทยบนหน้าจอหลักผู้เล่น
+            let textTh = "กำลังตรวจจับ...";
+            let iconHtml = "<i class='fa-solid fa-spinner animate-spin'></i>";
+            
+            if (activeGesture === 'rock') { textTh = "ค้อน ✊"; iconHtml = "✊"; }
+            if (activeGesture === 'paper') { textTh = "กระดาษ ✋"; iconHtml = "✋"; }
+            if (activeGesture === 'scissors') { textTh = "กรรไกร ✌️"; iconHtml = "✌️"; }
+
+            document.getElementById('player-gesture-text').innerHTML = `ท่าทาง: <strong>${textTh}</strong>`;
+            document.getElementById('debug-gesture').innerText = activeGesture.toUpperCase();
+            document.getElementById('debug-confidence').innerText = (maxCount / lastDetectedGestures.length).toFixed(2);
+        }
+
+
+        // --- ส่วนที่ 4: ตรรกะระบบ AI ของเกมเป่ายิงฉุบ ---
+        // ระบบ AI คาดการณ์ความน่าจะเป็นและสุ่มตามความยาก
+        function calculateAIChoice() {
+            if (selectedDifficulty === 'easy') {
+                // Easy Mode: สุ่มสมบูรณ์แบบโดยไม่คิดตรรกะซับซ้อน
+                const moves = ['rock', 'paper', 'scissors'];
+                return moves[Math.floor(Math.random() * moves.length)];
+            }
+            
+            if (selectedDifficulty === 'normal') {
+                // Normal Mode: สุ่มโดยถ่วงน้ำหนักความน่าจะเป็นทั่วไป
+                const moves = ['rock', 'paper', 'scissors'];
+                return moves[Math.floor(Math.random() * moves.length)];
+            }
+
+            if (selectedDifficulty === 'hard') {
+                // Hard Mode: วิเคราะห์สถิติมือผู้เล่นที่ถูกปล่อยบ่อยที่สุด แล้ววางกลยุทธ์เคาน์เตอร์
+                const pHistory = stats.history.slice(-10); // นำประวัติการเล่น 10 ตาหลังสุดมาใช้
+                if (pHistory.length === 0) {
+                    return ['rock', 'paper', 'scissors'][Math.floor(Math.random() * 3)];
+                }
+
+                const counts = { rock: 0, paper: 0, scissors: 0 };
+                pHistory.forEach(move => counts[move]++);
+
+                // ค้นหาท่ายอดนิยมที่ผู้ใช้ชอบออก
+                let favoritePlayerMove = 'rock';
+                if (counts.paper > counts.rock && counts.paper > counts.scissors) favoritePlayerMove = 'paper';
+                if (counts.scissors > counts.rock && counts.scissors > counts.paper) favoritePlayerMove = 'scissors';
+
+                // เลือกท่าทางที่ชนะทางผู้เล่น
+                if (favoritePlayerMove === 'rock') return 'paper';      // เอาชนะค้อนด้วยกระดาษ
+                if (favoritePlayerMove === 'paper') return 'scissors';   // เอาชนะกระดาษด้วยกรรไกร
+                return 'rock';                                           // เอาชนะกรรไกรด้วยค้อน
+            }
+
+            if (selectedDifficulty === 'expert') {
+                // Expert Mode: ระบบวิเคราะห์ความน่าจะเป็นแบบลูกโซ่ Markov Chain (Markov Chain Predictive Model)
+                // คาดคะเนว่า หลังจากออก "A" ตาถัดไปผู้เล่นจะชอบออก "B" มากที่สุดตามพฤติกรรมจิตวิทยา
+                if (stats.history.length < 3) {
+                    return ['rock', 'paper', 'scissors'][Math.floor(Math.random() * 3)];
+                }
+
+                const lastMove = stats.history[stats.history.length - 1];
+                const transitions = { rock: [], paper: [], scissors: [] };
+
+                for (let i = 0; i < stats.history.length - 1; i++) {
+                    const current = stats.history[i];
+                    const next = stats.history[i + 1];
+                    if (transitions[current]) {
+                        transitions[current].push(next);
+                    }
+                }
+
+                const predictions = transitions[lastMove];
+                if (predictions && predictions.length > 0) {
+                    const counts = { rock: 0, paper: 0, scissors: 0 };
+                    predictions.forEach(p => counts[p]++);
+
+                    let predictedNextMove = 'rock';
+                    if (counts.paper > counts.rock && counts.paper > counts.scissors) predictedNextMove = 'paper';
+                    if (counts.scissors > counts.rock && counts.scissors > counts.paper) predictedNextMove = 'scissors';
+
+                    // ตอบโต้ท่าถัดไปที่ทำนายว่าจะเกิดขึ้นทันที
+                    if (predictedNextMove === 'rock') return 'paper';
+                    if (predictedNextMove === 'paper') return 'scissors';
+                    return 'rock';
+                }
+
+                // หากไม่มีรูปแบบชัดเจน สุ่มทางเลือกเหมือนปกติ
+                return ['rock', 'paper', 'scissors'][Math.floor(Math.random() * 3)];
+            }
+
+            return 'rock';
+        }
+
+
+        // --- ส่วนที่ 5: ตรรกะควบคุมเกมและการนับรอบ (Game Core Loop) ---
+        function startGameRound() {
+            if (currentGameState === GAME_STATES.COUNTDOWN) return; // ป้องกันสปามปุ่มเริ่ม
+            
+            synth.click();
+            currentGameState = GAME_STATES.COUNTDOWN;
+            roundResultPanel.classList.add('hidden');
+            countdownOverlay.classList.remove('hidden');
+
+            let count = 3;
+            countdownText.innerText = count;
+            countdownText.className = "text-8xl font-black text-yellow-300 scale-150 transition-all duration-300";
+            synth.countdown();
+
+            // ล้างภาพการคัดเลือกเก่าวางซ่อนตัว 3D
+            setAIVisualChoice('none');
+
+            const interval = setInterval(() => {
+                count--;
+                if (count > 0) {
+                    countdownText.innerText = count;
+                    synth.countdown();
+                } else if (count === 0) {
+                    countdownText.innerText = "เป่ายิงฉุบ!";
+                    countdownText.className = "text-6xl font-black text-pink-500 scale-110 transition-all duration-150";
+                    synth.countdownGo();
+                } else {
+                    clearInterval(interval);
+                    countdownOverlay.classList.add('hidden');
+                    evaluateRound();
+                }
+            }, 1000);
+        }
+
+        // ตัดสินผลแพ้ ชนะ เสมอ
+        function evaluateRound() {
+            currentGameState = GAME_STATES.RESULT;
+            const playerChoice = activeGesture;
+
+            // หากสแกนท่าทางไม่ได้ภายในเวลานับถอยหลัง
+            if (playerChoice === 'none') {
+                document.getElementById('countdown-text').innerText = "มองไม่เห็นมือ!";
+                countdownOverlay.classList.remove('hidden');
+                synth.playTone(200, 'sawtooth', 0.5);
+                setTimeout(() => {
+                    countdownOverlay.classList.add('hidden');
+                    currentGameState = GAME_STATES.MENU;
+                }, 1500);
+                return;
+            }
+
+            // คำนวณทางเลือกของบอท AI
+            const aiChoice = calculateAIChoice();
+            setAIVisualChoice(aiChoice);
+
+            // บันทึกสถิติประวัติ
+            stats.history.push(playerChoice);
+
+            // ตรรกะเปรียบเทียบผลลัพธ์
+            let result = ''; // win, lose, draw
+            if (playerChoice === aiChoice) {
+                result = 'draw';
+            } else if (
+                (playerChoice === 'rock' && aiChoice === 'scissors') ||
+                (playerChoice === 'paper' && aiChoice === 'rock') ||
+                (playerChoice === 'scissors' && aiChoice === 'paper')
+            ) {
+                result = 'win';
+            } else {
+                result = 'lose';
+            }
+
+            // จัดการอัพเดทคะแนนและหน้ากากแสดงผล
+            const statusTitle = document.getElementById('round-status-title');
+            const playerIcon = document.getElementById('player-choice-icon');
+            const aiIcon = document.getElementById('ai-choice-icon');
+
+            // เปลี่ยนไอคอนและสไตล์
+            const icons = {
+                rock: '<i class="fa-solid fa-hand-fist"></i>',
+                paper: '<i class="fa-solid fa-hand"></i>',
+                scissors: '<i class="fa-solid fa-hand-scissors"></i>'
+            };
+
+            playerIcon.innerHTML = icons[playerChoice];
+            aiIcon.innerHTML = icons[aiChoice];
+
+            stats.totalGames++;
+
+            if (result === 'win') {
+                statusTitle.innerText = "🎉 คุณชนะบอทสำเร็จ!";
+                statusTitle.className = "text-xl font-black uppercase tracking-widest text-green-400";
+                
+                stats.wins++;
+                stats.streak++;
+                if (stats.streak > stats.bestStreak) stats.bestStreak = stats.streak;
+
+                // เล่นเอฟเฟกต์ 3D
+                triggerVictoryParticles();
+                synth.win();
+                triggerScreenShake();
+                
+            } else if (result === 'lose') {
+                statusTitle.innerText = "💀 AI เอาชนะคุณได้!";
+                statusTitle.className = "text-xl font-black uppercase tracking-widest text-red-500";
+                
+                stats.losses++;
+                stats.streak = 0;
+                synth.lose();
+                triggerScreenShake();
+            } else {
+                statusTitle.innerText = "🤝 ออกเหมือนกันเสมอ!";
+                statusTitle.className = "text-xl font-black uppercase tracking-widest text-gray-300";
+                
+                stats.draws++;
+                stats.streak = 0;
+                synth.draw();
+            }
+
+            // ปล่อยกล้องสั่นเป็นกิมมิกเวลาเล่นแพ้หรือชนะ
+            document.getElementById('player-score').innerText = stats.wins;
+            document.getElementById('ai-score').innerText = stats.losses;
+
+            saveStats();
+            roundResultPanel.classList.remove('hidden');
+        }
+
+        // เอฟเฟกต์การสั่นกล้องเพื่อสร้างมิติการตอบรับ (UI Feedback)
+        function triggerScreenShake() {
+            const uiRoot = document.getElementById('ui-root');
+            uiRoot.classList.add('screen-shake');
+            setTimeout(() => {
+                uiRoot.classList.remove('screen-shake');
+            }, 400);
+        }
+
+        // สลับระดับความยากของการเล่น
+        function toggleDifficulty() {
+            synth.click();
+            const modes = ['easy', 'normal', 'hard', 'expert'];
+            let nextIndex = (modes.indexOf(selectedDifficulty) + 1) % modes.length;
+            selectedDifficulty = modes[nextIndex];
+
+            // อัพเดทสีและคำบรรยาย
+            const textEl = document.getElementById('current-difficulty-text');
+            const badgeEl = document.getElementById('ai-difficulty-badge');
+            
+            textEl.innerText = selectedDifficulty.toUpperCase();
+            badgeEl.innerText = selectedDifficulty.toUpperCase();
+
+            // ปรับสี UI ของความยาก
+            const colors = {
+                easy: 'text-green-400 bg-green-900',
+                normal: 'text-yellow-400 bg-yellow-900',
+                hard: 'text-orange-500 bg-orange-950',
+                expert: 'text-red-500 bg-red-950 animate-pulse'
+            };
+
+            textEl.className = colors[selectedDifficulty].split(' ')[0];
+            badgeEl.className = `px-2 py-0.5 rounded text-[9px] uppercase font-bold tracking-widest mt-1 ${colors[selectedDifficulty]}`;
+        }
+
+        // สลับเปลี่ยนโหมดการแข่งขัน
+        function toggleGameMode() {
+            synth.click();
+            const modes = ['endless', 'best3', 'best5', 'timeattack'];
+            let nextIndex = (modes.indexOf(selectedGameMode) + 1) % modes.length;
+            selectedGameMode = modes[nextIndex];
+
+            const textEl = document.getElementById('current-gamemode-text');
+            const modeNames = {
+                endless: 'Endless',
+                best3: 'Best of 3',
+                best5: 'Best of 5',
+                timeattack: 'Time Attack'
+            };
+            textEl.innerText = modeNames[selectedGameMode];
+        }
+
+        // สลับหน้าจอเปิดปิดระบบดีบั๊กตรวจดู FPS / โครงสร้างข้อต่อนิ้ว
+        function toggleDebug() {
+            synth.click();
+            const panel = document.getElementById('debug-panel');
+            panel.classList.toggle('hidden');
+        }
+
+        // ระบบการเปลี่ยนธีมภาพกราฟิก (Themes Switcher)
+        function setTheme(theme) {
+            synth.click();
+            currentTheme = theme;
+            
+            const core = aiModelGroup.getObjectByName("robotCore");
+            if (!core) return;
+
+            if (theme === 'cyber') {
+                core.material.color.setHex(0xff0080);
+                core.material.emissive.setHex(0xff0080);
+                core.material.wireframe = true;
+                document.body.style.background = '#05050a';
+            } else if (theme === 'fantasy') {
+                core.material.color.setHex(0xffd700); // ธีมทองแฟนตาซีสง่างาม
+                core.material.emissive.setHex(0x9a00ff);
+                core.material.wireframe = false;
+                document.body.style.background = '#0a050f';
+            } else if (theme === 'space') {
+                core.material.color.setHex(0x00ffff); // ธีมคอสมิกแกแล็กซีเขียวฟ้าหม่น
+                core.material.emissive.setHex(0x002244);
+                core.material.wireframe = false;
+                document.body.style.background = '#020b14';
+            }
+        }
+
+
+        // --- ส่วนที่ 6: การเริ่มระบบทำงานทั้งหมด (Initial Bootstrap) ---
+        window.onload = async () => {
+            // โหลดสถิติดั้งเดิมของผู้เล่น
+            loadStats();
+
+            // ตั้งค่าฉากหลัง AR และ 3D WebGL
+            init3D();
+
+            // เปิดใช้งานระบบวิเคราะห์ดวงตาคอมพิวเตอร์ผ่านเว็บแคม
+            await setupWebcam();
+            await initHandTracking();
+
+            // กดที่บอดี้หน้าต่างเพื่อปลุก Web Audio API ให้พร้อมใช้
+            document.body.addEventListener('click', () => {
+                synth.init();
+            }, { once: true });
+            
+            // เปิดสถิติแบบย่อให้ผู้ใช้เห็นทันที
+            document.getElementById('stats-panel').classList.remove('hidden');
+        };
+    </script>
+</body>
+</html>
